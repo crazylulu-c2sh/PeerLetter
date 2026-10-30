@@ -129,10 +129,10 @@ test("Pi extension reads no terminal input and injects nothing while the current
   const oldState=process.env.PEERLETTER_STATE_DIR;process.env.PEERLETTER_STATE_DIR=state;
   t.after(()=>{if(oldState===undefined)delete process.env.PEERLETTER_STATE_DIR;else process.env.PEERLETTER_STATE_DIR=oldState;});
   const store=new Store(resolveProject(project,state));t.after(()=>store.close());
-  const handlers=new Map<string,Function>(),notices:any[]=[];let inputListeners=0,signal:AbortSignal|undefined;
+  const handlers=new Map<string,Function>(),notices:any[]=[];let inputListeners=0,signal:AbortSignal|undefined,idle=false;
   const pi={on:(event:string,handler:Function)=>{handlers.set(event,handler);},registerCommand:()=>{},registerMcpServer:()=>{},
     unregisterMcpServer:()=>{},sendMessage:(message:any)=>{notices.push(message);}};
-  const ctx={cwd:project,mode:"tui",sessionManager:{getSessionId:()=>session},isIdle:()=>false,get signal(){return signal;},
+  const ctx={cwd:project,mode:"tui",sessionManager:{getSessionId:()=>session},isIdle:()=>idle,get signal(){return signal;},
     ui:{setStatus:()=>{},notify:()=>{},onTerminalInput:()=>{inputListeners++;return ()=>{};}}} as unknown as ExtensionContext;
   piExtension(pi as unknown as ExtensionAPI);
   await handlers.get("session_start")!({},ctx);
@@ -143,6 +143,8 @@ test("Pi extension reads no terminal input and injects nothing while the current
   store.send(sender,{to:"pi",text:"HIDDEN",idempotency_key:"aborting"});
   await new Promise(resolve=>setTimeout(resolve,850));assert.equal(notices.length,0,"No notice while the user's abort settles");
   await handlers.get("agent_before_settle")!({outcome:"aborted"});assert.equal(store.gate(session).pause_reason,"user_abort");
+  // The aborted run settles while the gate is paused: the notice stays deferred, not queued as a steer.
+  idle=true;await handlers.get("agent_settled")!({});assert.equal(notices.length,0);
   signal=undefined;await handlers.get("input")!({source:"interactive"});await handlers.get("ui_prompt_end")!({});
   assert.equal(notices.length,1);assert.ok(!notices[0].content.includes("HIDDEN"));
   await handlers.get("session_shutdown")!({reason:"quit"});
