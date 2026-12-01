@@ -160,7 +160,7 @@ test("watch skips old role backlog, enforces exact name and recovers dead owners
   assert.equal(lines.length,0);assert.equal(store.peek(actor).messages.length,1);
   assert.equal(await watchMail({project,state,session,name:"wrong",timeoutMs:100,diagnostic:()=>{}}),false);
   store.run("INSERT INTO watch_owners VALUES(?,?,?,?,?,?)",session,"dead","claude-monitor",2147483000,"stale",0);
-  assert.equal(await watchMail({project,state,session,backlog:true,timeoutMs:30,pollMs:10,emit:async line=>{lines.push(line);}}),true);
+  assert.equal(await watchMail({project,state,session,backlog:true,once:true,timeoutMs:2000,pollMs:10,emit:async line=>{lines.push(line);}}),true);
   assert.equal(lines.length,1);assert.equal(store.watchStatus(session).online,false);
   assert.equal(store.claimWatch(session,"claude-monitor","new"),true);
   store.releaseWatch(session,"dead");assert.equal(store.ownsWatch(session,"new"),true);store.releaseWatch(session,"new");

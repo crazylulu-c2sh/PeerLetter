@@ -578,7 +578,7 @@ Linux에서는 저장된 프로세스 시작 시각과 일치하는 작업 제�
 
 **기본 테스트**
 - `pnpm run check`는 핵심, 훅, 스크립트, Pi 확장의 타입을 검사합니다.
-- `pnpm test`는 공유 SQLite 동작을 검사하고, 실제 SDK stdio 클라이언트를 Codex·Claude·Pi로 띄워 봅니다. 테스트는 임시 상태를 쓰며 실제 에이전트 메일함을 쓰지 않습니다.
+- `pnpm test`는 공유 SQLite 동작을 검사하고, 실제 SDK stdio 클라이언트를 Codex·Claude·Pi로 띄워 봅니다. 테스트는 임시 상태를 쓰며 실제 에이전트 메일함을 쓰지 않습니다. `pnpm test`는 `test/isolate-env.ts`를 먼저 불러옵니다. 이 파일은 `HOME`·`CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`PI_CODING_AGENT_DIR`·`XDG_STATE_HOME`을 임시 디렉터리로 바꾸고, 물려받은 `PEERLETTER_*`·`CLAUDE_CODE_*`·`CODEX_THREAD_ID` 변수를 지웁니다. 그래서 로컬의 `~/.claude/peerletter.json`이나 테스트를 실행한 에이전트 세션이 결과를 바꾸지 못합니다.
 - GitHub Actions 워크플로는 깨끗한 체크아웃에서 Node 24로 실행합니다. 고정된 pnpm lockfile을 설치하고, 타입을 검사하고, 테스트를 돌립니다. 배포 단계는 없습니다.
 
 **검증 범위**
