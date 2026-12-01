@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import { readJson, mergeHooks, mergeToml, quoteShell, writeWithBackup } from "./install.ts";
+import { readJson, managedTomlBlock, mergeHooks, mergeToml, quoteShell, writeWithBackup } from "./install.ts";
 import { MailError, errorResult } from "../src/errors.ts";
 import { appliedReport, planReport } from "./setup-report.ts";
 
@@ -64,7 +64,7 @@ export function globalInstallation(o:GlobalOptions={}) {
   const r=roots(o),checkout=fs.realpathSync(o.checkout || repo),node=fs.realpathSync(o.node || process.execPath);
   const manifest=path.join(r.state,"peerletter/installation.json"),previous=readJson(manifest);
   if (previous.version !== undefined && previous.version !== 1) throw new MailError("INVALID_CONFIG","Unknown installation manifest version.");
-  const entries:Partial<Record<Client,RecordEntry>>={};
+  const entries:Partial<Record<Client,RecordEntry>>={},repairs:string[]=[];
   for (const kind of clients(o.client,previous.clients)) {
     const old=previous.clients?.[kind] as RecordEntry|undefined;
     if (old && old.checkout !== checkout) throw new MailError("CONFIG_EXISTS",`Uninstall ${kind} from ${old.checkout} before switching checkouts.`);
@@ -77,7 +77,7 @@ export function globalInstallation(o:GlobalOptions={}) {
       const config=path.join(r.codex,"config.toml"),hookfile=path.join(r.codex,"hooks.json");
       const snippet=`# BEGIN PeerLetter\n[mcp_servers.peerletter]\ncommand = ${JSON.stringify(node)}\nargs = ${JSON.stringify(args)}\nenv_vars = ["PEERLETTER_NAME", "CODEX_THREAD_ID", "CODEX_HOME", "PEERLETTER_CODEX_SOCKET", "PEERLETTER_STATE_DIR"]\nstartup_timeout_sec = 10\ntool_timeout_sec = 45\n# END PeerLetter\n`;
       const hooks=old ? removeHook(readJson(hookfile),`${quoteShell(old.node)} ${quoteShell(path.join(old.checkout,"hooks/hook.ts"))} codex`) : readJson(hookfile);
-      writes.push({file:config,data:mergeToml(fs.existsSync(config)?fs.readFileSync(config,"utf8"):"",snippet)},
+      writes.push({file:config,data:mergeToml(fs.existsSync(config)?fs.readFileSync(config,"utf8"):"",snippet,repairs,config)},
         {file:hookfile,data:json(mergeHooks(hooks,kind,node,checkout))});
       links.push({file:path.join(r.home,".agents/skills/peerletter"),target:path.join(checkout,"skills/peerletter")});
       entry={checkout,node,writes,links,commands,config,hookfile};
@@ -115,22 +115,30 @@ export function globalInstallation(o:GlobalOptions={}) {
     links.forEach(checkLink);
     entries[kind]=entry;
   }
-  return {manifest,previous,entries};
+  return {manifest,previous,entries,repairs};
 }
 
 export function uninstallPlan(o:GlobalOptions={}) {
   const r=roots(o),manifest=path.join(r.state,"peerletter/installation.json"),previous=readJson(manifest);
   if (previous.version !== undefined && previous.version !== 1) throw new MailError("INVALID_CONFIG","Unknown installation manifest version.");
-  const writes:Write[]=[],remove:string[]=[],commands:Command[]=[],removed:Client[]=[],retained:string[]=[];
+  const writes:Write[]=[],remove:string[]=[],commands:Command[]=[],removed:Client[]=[],retained:string[]=[],repairs:string[]=[];
   for (const kind of clients(o.client,previous.clients)) {
     const entry=previous.clients?.[kind] as RecordEntry|undefined;
     if (!entry) continue;
     if (kind === "codex") {
       const existing=fs.existsSync(entry.config)?fs.readFileSync(entry.config,"utf8"):"";
-      const managed=existing.match(/# BEGIN PeerLetter\n[\s\S]*?# END PeerLetter\n?/);
-      const original=entry.writes.find(w=>w.file === entry.config)?.data.match(/# BEGIN PeerLetter\n[\s\S]*?# END PeerLetter\n?/);
-      if (managed && managed[0] !== original?.[0]) throw new MailError("CONFIG_CHANGED",`Managed MCP block changed: ${entry.config}. Inspect it before uninstalling.`);
-      if (managed) writes.push({file:entry.config,data:existing.replace(managed[0],"")});
+      // A block whose end marker Codex dropped is still removed when its keys are unchanged (#42).
+      const managed=managedTomlBlock(existing,entry.config),planned=entry.writes.find(w=>w.file === entry.config)?.data;
+      const original=planned ? managedTomlBlock(planned) : undefined;
+      const body=(text:string|undefined)=>text?.split("\n").filter(l=>l.trim() && l.trim() !== "# END PeerLetter").join("\n");
+      if (managed && body(managed.text) !== body(original?.text)) throw new MailError("CONFIG_CHANGED",`Managed MCP block changed: ${entry.config}. Inspect it before uninstalling.`);
+      if (managed) {
+        writes.push({file:entry.config,data:existing.slice(0,managed.begin)+existing.slice(managed.end)});
+        if (managed.repaired) repairs.push(`${entry.config} was missing its "# END PeerLetter" line. The PeerLetter block, which ends before the next table, is removed.`);
+      } else if (/^\s*\[\s*mcp_servers\.(?:peerletter|"peerletter"|'peerletter')\s*\]/m.test(existing)) {
+        // Without markers the table is not provably the installer's; leave it and say so.
+        retained.push(entry.config);
+      }
       const hooks=removeHook(readJson(entry.hookfile!),`${quoteShell(entry.node)} ${quoteShell(path.join(entry.checkout,"hooks/hook.ts"))} codex`);
       if (fs.existsSync(entry.hookfile!)) writes.push({file:entry.hookfile!,data:json(hooks)});
     } else if (kind === "pi") {
@@ -152,7 +160,7 @@ export function uninstallPlan(o:GlobalOptions={}) {
     }
     removed.push(kind);
   }
-  return {manifest,previous,writes,remove,commands,removed,retained};
+  return {manifest,previous,writes,remove,commands,removed,retained,repairs};
 }
 
 function snapshot(file:string) {
@@ -189,7 +197,7 @@ export function applyGlobal(o:GlobalOptions={},uninstall=false,run:(c:Command)=>
     p.remove.forEach(file=>fs.unlinkSync(file));
     p.removed.forEach(kind=>delete config.clients[kind]);
     writeWithBackup(p.manifest,json(config));
-    return {uninstalled:p.removed,retained_edited_files:p.retained,backups};
+    return {uninstalled:p.removed,retained_edited_files:p.retained,repairs:p.repairs,backups};
   }
   const p=plan as ReturnType<typeof globalInstallation>;
   // Record the recoverable plan before external CLI writes. A failed plugin
@@ -209,7 +217,7 @@ export function applyGlobal(o:GlobalOptions={},uninstall=false,run:(c:Command)=>
   const doctor=Object.entries(p.entries).map(([client,e])=>({client,
     files:e!.writes.every(w=>fs.existsSync(w.file) && fs.readFileSync(w.file,"utf8") === w.data),
     skills:e!.links.every(l=>fs.existsSync(l.file)),node:e!.node}));
-  return {installed:Object.keys(p.entries),manifest:p.manifest,backups,doctor,workspace_doctor:workspaceDoctor,project_conflicts:localConflicts(process.cwd()),
+  return {installed:Object.keys(p.entries),manifest:p.manifest,repairs:p.repairs,backups,doctor,workspace_doctor:workspaceDoctor,project_conflicts:localConflicts(process.cwd()),
     next:{claude:"Approve the local plugin if prompted; /reload-plugins or restart for a first install. Restart Claude to load updates to an existing MCP runtime; plugin reload does not reliably respawn it. Ask Claude to use PeerLetter, then inspect whoami.wake_runner.online. Monitor requires an interactive supported provider. /resume of a session that used PeerLetter rejoins it; /clear waits for the first PeerLetter call.",
       codex:"Review /hooks. Reconnect MCP or start a new session, then ask Codex to use PeerLetter: its first whoami binds the actual thread and enables queue wake. /mcp only shows status; restart a shared daemon only when you intend to disconnect its clients.",
       pi:"/reload or restart. Global extensions/skills load before project trust; no project trust bypass is installed. Pi itself needs Node 24.18+. Ask Pi to use PeerLetter.",

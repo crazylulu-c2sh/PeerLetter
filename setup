@@ -73,4 +73,12 @@ arguments=(--client "$client" --node "$selected_node")
 if $uninstall; then arguments+=(--uninstall); fi
 if $preview; then arguments+=(--preview); fi
 if $json; then arguments+=(--json); fi
+if $update && ! $preview; then
+  # Code and dependencies are already updated here. Settings are checked only now, because
+  # the new code is what can repair them (#42). A rerun with nothing to pull refreshes again.
+  status=0
+  "$selected_node" "$checkout/scripts/global-install.ts" "${arguments[@]}" || status=$?
+  if (( status )); then printf '%s\n' "The checkout and its dependencies are updated, but agent settings were not refreshed. Fix the problem above, then rerun: $checkout/setup update" >&2; fi
+  exit "$status"
+fi
 exec "$selected_node" "$checkout/scripts/global-install.ts" "${arguments[@]}"
