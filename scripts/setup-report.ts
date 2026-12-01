@@ -25,6 +25,10 @@ function item(label: string, text: string, width = 100): string[] {
   lines.push(line);
   return lines.map((l,i) => (i ? " ".repeat(12) : `  ${label.padEnd(10)}`) + l);
 }
+// A preview only plans the repair; the applied report says it happened.
+function repaired(list: string[] | undefined, heading = "Repaired"): string[] {
+  return list?.length ? ["", heading, ...list.flatMap(text => item("note", text))] : [];
+}
 function backups(list: unknown[]): string[] {
   const made = list.map(b => (b as { backup?: string }).backup).filter((b): b is string => !!b);
   return ["", "Backups (private copies of files that changed)",
@@ -38,6 +42,7 @@ export function appliedReport(applied: Applied, refresh = false): string {
     return [`PeerLetter removed: ${names(result.uninstalled)}`,
       ...(result.retained_edited_files.length ? ["", "Kept edited files (review or delete them yourself)",
         ...result.retained_edited_files.map(f => `  ${short(f)}`)] : []),
+      ...repaired(result.repairs),
       ...backups(result.backups),
       "", "Next", ...item("Hosts","Restart or reload each host to disconnect a PeerLetter MCP server that is still running. Mail and leases in workspace databases are kept.")].join("\n");
   }
@@ -54,7 +59,7 @@ export function appliedReport(applied: Applied, refresh = false): string {
   }
   out.push(...item(healthy ? "ok" : "PROBLEM", `Workspace database integrity: ${healthy ? "ok" : JSON.stringify(workspace.integrity)}`),
     `${" ".repeat(12)}project   ${short(workspace.project)}`, `${" ".repeat(12)}database  ${short(workspace.database)}`);
-  out.push(...backups(result.backups));
+  out.push(...repaired(result.repairs), ...backups(result.backups));
   if (result.project_conflicts.length) out.push("", "Old project-local PeerLetter entries in this directory",
     ...result.project_conflicts.map(f => `  ${short(f)}`), ...item("Fix", next.duplicates));
   out.push("", "Next", ...sorted(result.installed).flatMap(kind => item(labels[kind], next[kind as keyof typeof next])));
@@ -77,6 +82,7 @@ export function planReport(plan: Plan, client = "all"): string {
       for (const link of entry.links) out.push(`  ${"link".padEnd(10)}${short(link.file)} -> ${short(link.target)}`);
       for (const c of entry.commands) out.push(`  ${"run".padEnd(10)}${[c.command,...c.args].map(short).join(" ")}`);
     }
+    out.push(...repaired(plan.repairs, "Repair"));
     return out.join("\n");
   }
   if (!plan.removed.length) return "Nothing to remove: no user installation is recorded for the selected agents.";
@@ -84,5 +90,6 @@ export function planReport(plan: Plan, client = "all"): string {
     ...plan.writes.map(w => `  ${"update".padEnd(10)}${short(w.file)}`),
     ...plan.remove.map(f => `  ${"remove".padEnd(10)}${short(f)}`),
     ...plan.retained.map(f => `  ${"keep".padEnd(10)}${short(f)} (edited after setup)`),
-    ...plan.commands.map(c => `  ${"run".padEnd(10)}${[c.command,...c.args].map(short).join(" ")}`)].join("\n");
+    ...plan.commands.map(c => `  ${"run".padEnd(10)}${[c.command,...c.args].map(short).join(" ")}`),
+    ...repaired(plan.repairs, "Repair")].join("\n");
 }

@@ -48,14 +48,49 @@ export function mergeHooks(config: Record<string,any>, kind: string, node: strin
   }]});
   return copy;
 }
-export function mergeToml(existing: string, snippet: string): string {
-  const start = "# BEGIN PeerLetter",end = "# END PeerLetter";
-  if (existing.includes(start) || existing.includes(end)) {
-    const begin = existing.indexOf(start),finish = existing.indexOf(end);
-    if (begin < 0 || finish < begin || existing.indexOf(start,begin+1)>=0 || existing.indexOf(end,finish+1)>=0) {
-      throw new MailError("INVALID_CONFIG","Invalid PeerLetter managed block; inspect config.toml.");
-    }
-    return existing.slice(0,begin)+snippet+existing.slice(finish+end.length).replace(/^\r?\n/,"");
+const blockStart = "# BEGIN PeerLetter",blockEnd = "# END PeerLetter";
+const blockKeys = new Set(["command","args","env_vars","startup_timeout_sec","tool_timeout_sec"]);
+const markerHelp = `Keep one "${blockStart}" line directly above [mcp_servers.peerletter] and one "${blockEnd}" line after its last key, then rerun setup.`;
+// Finds the installer-owned block in a Codex config.toml. Codex rewrites the file when it
+// saves /hooks approvals and can drop the closing comment (#42). When only the end
+// marker is missing and the block is unambiguous, it ends just before the next table
+// header and `repaired` is set. Anything else stops with the exact problem.
+export function managedTomlBlock(existing: string, file = "config.toml"): { begin: number; end: number; text: string; repaired: boolean } | undefined {
+  const count = (marker: string) => existing.split(marker).length - 1;
+  const starts = count(blockStart),ends = count(blockEnd);
+  if (!starts && !ends) return undefined;
+  if (starts > 1 || ends > 1) throw new MailError("INVALID_CONFIG",`${file} has ${starts} "${blockStart}" and ${ends} "${blockEnd}" lines; expected one of each. ${markerHelp}`);
+  if (!starts) throw new MailError("INVALID_CONFIG",`${file} has "${blockEnd}" but no "${blockStart}". ${markerHelp}`);
+  const begin = existing.indexOf(blockStart);
+  if (ends) {
+    const finish = existing.indexOf(blockEnd);
+    if (finish < begin) throw new MailError("INVALID_CONFIG",`${file} has "${blockEnd}" before "${blockStart}". ${markerHelp}`);
+    let end = finish + blockEnd.length;
+    if (existing.startsWith("\r\n",end)) end += 2; else if (existing[end] === "\n") end += 1;
+    return { begin, end, text: existing.slice(begin,end), repaired: false };
+  }
+  const lines = existing.slice(begin).split(/(?<=\n)/);
+  const ambiguous = `${file} has "${blockStart}" but no "${blockEnd}", and the block could not be recovered safely.`;
+  let header = 1;
+  while (header < lines.length && !lines[header]!.trim()) header++; // Blank lines may separate the comment and table.
+  if (lines[0]!.trim() !== blockStart || lines[header]?.trim() !== "[mcp_servers.peerletter]") throw new MailError("INVALID_CONFIG",`${ambiguous} ${markerHelp}`);
+  let used = header + 1,kept = header + 1;
+  for (; used < lines.length; used++) {
+    const line = lines[used]!.trim();
+    if (/^\[/.test(line)) break; // The next table header ends the block.
+    const key = /^([A-Za-z0-9_-]+)\s*=/.exec(line)?.[1];
+    if (key && !blockKeys.has(key)) throw new MailError("INVALID_CONFIG",`${ambiguous} It contains "${key}", which the installer does not write. ${markerHelp}`);
+    if (line) kept = used + 1; // Trailing blank lines stay with what follows.
+  }
+  const end = begin + lines.slice(0,kept).join("").length;
+  const text = existing.slice(begin,end);
+  return { begin, end, text: text.endsWith("\n") ? text : text + "\n", repaired: true };
+}
+export function mergeToml(existing: string, snippet: string, repairs?: string[], file = "config.toml"): string {
+  const block = managedTomlBlock(existing,file);
+  if (block) {
+    if (block.repaired) repairs?.push(`${file} was missing its "${blockEnd}" line. The PeerLetter block is taken to end before the next table, and setup writes it back with the end line.`);
+    return existing.slice(0,block.begin)+snippet+existing.slice(block.end);
   }
   if (/^\s*\[\s*mcp_servers\.(?:peerletter|"peerletter"|'peerletter')(?:\.|\s*\])/m.test(existing)) {
     throw new MailError("CONFIG_EXISTS","An existing PeerLetter MCP entry is not managed by this installer. Inspect it before replacing it.");
@@ -90,7 +125,7 @@ export function installation(project: string, options: { client?: string; name?:
     "claude:claude-monitor","claude:claude-async-rewake","claude:claude-channel","codex:codex-queue"].includes(`${clients[0]}:${wake}`))) {
     throw new MailError("INVALID_WAKE","Use --client claude --wake monitor|async-rewake|channel|none or --client codex --wake codex-queue.");
   }
-  const writes: {file:string;data:string}[]=[],links: {file:string;target:string}[]=[];
+  const writes: {file:string;data:string}[]=[],links: {file:string;target:string}[]=[],repairs:string[]=[];
   const unlinks: {file:string;target:string}[]=[];
   const commands: {command:string;args:string[];cwd:string}[]=[];
   const args=[path.join(checkout,"src/stdio.ts"),"--project",project,...(options.name?["--name",options.name]:[]),
@@ -99,7 +134,7 @@ export function installation(project: string, options: { client?: string; name?:
     if(kind === "codex") {
       const file=path.join(project,".codex/config.toml");
       const snippet=`# BEGIN PeerLetter\n[mcp_servers.peerletter]\ncommand = ${JSON.stringify(node)}\nargs = ${JSON.stringify([...args,"--kind","codex"])}\nenv_vars = ["PEERLETTER_NAME", "CODEX_THREAD_ID", "CODEX_HOME", "PEERLETTER_CODEX_SOCKET"]\nstartup_timeout_sec = 10\ntool_timeout_sec = 45\n# END PeerLetter\n`;
-      writes.push({file,data:mergeToml(fs.existsSync(file)?fs.readFileSync(file,"utf8"):"",snippet)});
+      writes.push({file,data:mergeToml(fs.existsSync(file)?fs.readFileSync(file,"utf8"):"",snippet,repairs,file)});
       const hookfile=path.join(project,".codex/hooks.json");
       writes.push({file:hookfile,data:json(mergeHooks(readJson(hookfile),kind,node,checkout))});
       links.push({file:path.join(project,".agents/skills/peerletter"),target:path.join(checkout,"skills/peerletter")});
@@ -181,7 +216,7 @@ export function installation(project: string, options: { client?: string; name?:
       }
     } catch(error) {if((error as NodeJS.ErrnoException).code !== "ENOENT")throw error;}
   }
-  return {writes,links,unlinks,commands};
+  return {writes,links,unlinks,commands,repairs};
 }
 
 if(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -214,7 +249,7 @@ if(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.met
         if(!fs.existsSync(link.file))fs.symlinkSync(link.target,link.file,"dir");
       }
       for (const command of plan.commands) execFileSync(command.command,command.args,{cwd:command.cwd,stdio:"inherit",timeout:30000});
-      console.log(json({project,applied:true,files:backups,plugin_state_backups:pluginState,skills:plan.links.map(l=>l.file),
+      console.log(json({project,applied:true,repairs:plan.repairs,files:backups,plugin_state_backups:pluginState,skills:plan.links.map(l=>l.file),
         next:"Codex: review /hooks, start a new session, then call peerletter_whoami. Claude: /reload-plugins or restart; approve host trust, close competing manual PeerLetter MCP connections and inspect whoami.wake_runner. Monitor/async-rewake need no channel launch flag. Pi: /trust, then /reload."}));
     }
   } catch(error) {console.error(json(errorResult(error)));process.exitCode=1;}
