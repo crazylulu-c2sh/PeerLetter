@@ -310,8 +310,8 @@ export class Store {
       }
       const pid = input.pid ?? process.pid;
       const current: Agent = { name, kind: input.kind, session_id: input.session_id, runtime_id: randomUUID(),
-        pid, proc_start: processInfo(pid)?.start ?? null, host_pid: input.host_pid ?? null,
-        host_start: input.host_pid ? processInfo(input.host_pid)?.start ?? null : null,
+        pid, proc_start: processInfo(pid,false)?.start ?? null, host_pid: input.host_pid ?? null,
+        host_start: input.host_pid ? processInfo(input.host_pid,false)?.start ?? null : null,
         wake: input.wake || "none", wake_error: null, cwd: this.project.cwd, last_seen: Date.now(), online: 1 };
       this.run(`INSERT INTO agents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, session_id=excluded.session_id,
@@ -380,7 +380,7 @@ export class Store {
     validSession(session);
     this.run(`INSERT INTO sessions VALUES(?,?,?,?,?,?) ON CONFLICT(kind,host_pid) DO UPDATE SET
       host_start=excluded.host_start,session_id=excluded.session_id,cwd=excluded.cwd,updated_at=excluded.updated_at`,
-      kind, pid, processInfo(pid)?.start ?? null, session, cwd, Date.now());
+      kind, pid, processInfo(pid,false)?.start ?? null, session, cwd, Date.now());
   }
 
   unbindSession(kind: string, pid: number, session: string): void {
@@ -467,7 +467,7 @@ export class Store {
         const status=processStatus(owner.pid,owner.proc_start);
         if (status.alive && !status.stopped) return false;
       }
-      this.run("INSERT OR REPLACE INTO watch_owners VALUES(?,?,?,?,?,?)",session,token,sink,process.pid,processInfo(process.pid)?.start ?? null,Date.now());
+      this.run("INSERT OR REPLACE INTO watch_owners VALUES(?,?,?,?,?,?)",session,token,sink,process.pid,processInfo(process.pid,false)?.start ?? null,Date.now());
       return true;
     });
   }

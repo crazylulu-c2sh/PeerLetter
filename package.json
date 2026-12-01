@@ -7,7 +7,7 @@
   "description": "Local agent mail over stdio MCP and shared SQLite",
   "engines": { "node": ">=24.18.0" },
   "scripts": {
-    "test": "node --import ./test/isolate-env.ts --test test/*.test.ts",
+    "test": "node test/run.ts",
     "test:native-codex": "node scripts/native-codex-test.ts",
     "test:native-codex-queue": "node scripts/native-codex-queue-test.ts",
     "test:native-pi": "node scripts/native-pi-test.ts",

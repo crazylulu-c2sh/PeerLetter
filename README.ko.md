@@ -537,7 +537,7 @@ Linux에서는 저장된 프로세스 시작 시각과 일치하는 작업 제�
 
 인수에 성공하면 이전 런타임의 파일 점유와 Claude watch 토큰을 해제합니다. Codex 대체 소유자는 외부 큐 ID와 입력을 포함한 기존 알림 기록을 인계받아 이전 메일함의 알림을 안전하게 확인하거나 철회합니다. 사용자가 수정한 큐 입력은 보존합니다.
 
-정지 감지와 인수는 현재 Linux `/proc`에서만 지원하며, macOS 등 다른 플랫폼은 기존 생존 확인을 유지합니다. Claude 호스트 프로세스 찾기도 현재 `/proc`을 읽습니다. 훅이 호스트 세션을 연결하고 `watch`가 `/clear`·`/resume`을 따라가는 데 이 기능이 필요하므로, 해당 세션 전환 테스트는 Linux가 아니면 건너뜁니다. 디버거·시스템 호출 추적으로 발생하는 짧은 추적 정지(`t`)는 소유권과 표시상 온라인 상태를 유지합니다. 저장된 프로세스 시작 시각이 없으면 PID가 같다는 이유만으로 자동 인수를 허용하지 않습니다.
+정지 감지와 인수는 현재 Linux `/proc`에서만 지원하며, macOS 등 다른 플랫폼은 기존 생존 확인을 유지합니다. 훅이 호스트 세션을 연결하고 `watch`가 `/clear`·`/resume`을 따라가려면 Claude 호스트 프로세스를 찾아야 합니다. Linux에서는 `/proc`을 읽고, macOS에서는 `ps` 목록을 한 번 읽어 2초 동안 재사용합니다. macOS에서는 프로세스 시작 시각을 알 수 없으므로, 생존 확인은 지금처럼 PID만으로 합니다. 디버거·시스템 호출 추적으로 발생하는 짧은 추적 정지(`t`)는 소유권과 표시상 온라인 상태를 유지합니다. 저장된 프로세스 시작 시각이 없으면 PID가 같다는 이유만으로 자동 인수를 허용하지 않습니다.
 
 ## SQLite와 유지 관리
 
@@ -580,7 +580,7 @@ Linux에서는 저장된 프로세스 시작 시각과 일치하는 작업 제�
 
 **기본 테스트**
 - `pnpm run check`는 핵심, 훅, 스크립트, Pi 확장의 타입을 검사합니다.
-- `pnpm test`는 공유 SQLite 동작을 검사하고, 실제 SDK stdio 클라이언트를 Codex·Claude·Pi로 띄워 봅니다. 테스트는 임시 상태를 쓰며 실제 에이전트 메일함을 쓰지 않습니다. `pnpm test`는 `test/isolate-env.ts`를 먼저 불러옵니다. 이 파일은 `HOME`·`CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`PI_CODING_AGENT_DIR`·`XDG_STATE_HOME`을 임시 디렉터리로 바꾸고, 물려받은 `PEERLETTER_*`·`CLAUDE_CODE_*`·`CODEX_THREAD_ID` 변수를 지웁니다. 그래서 로컬의 `~/.claude/peerletter.json`이나 테스트를 실행한 에이전트 세션이 결과를 바꾸지 못합니다.
+- `pnpm test`는 공유 SQLite 동작을 검사하고, 실제 SDK stdio 클라이언트를 Codex·Claude·Pi로 띄워 봅니다. 테스트는 임시 상태를 쓰며 실제 에이전트 메일함을 쓰지 않습니다. `pnpm test`는 `test/run.ts`로 실행됩니다. `test/run.ts`는 테스트 실행기를 호출한 프로세스 트리에서 떼어 냅니다. 그래서 Claude Code 같은 에이전트 안에서 테스트를 돌려도, 그 에이전트가 테스트 fixture의 호스트로 잡히지 않습니다. 실행기는 `test/isolate-env.ts`를 먼저 불러옵니다. 이 파일은 `HOME`·`CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`PI_CODING_AGENT_DIR`·`XDG_STATE_HOME`을 임시 디렉터리로 바꾸고, 물려받은 `PEERLETTER_*`·`CLAUDE_CODE_*`·`CODEX_THREAD_ID` 변수를 지웁니다. 그래서 로컬의 `~/.claude/peerletter.json`이나 테스트를 실행한 에이전트 세션이 결과를 바꾸지 못합니다.
 - GitHub Actions 워크플로는 깨끗한 체크아웃에서 Node 24로 실행합니다. 고정된 pnpm lockfile을 설치하고, 타입을 검사하고, 테스트를 돌립니다. 배포 단계는 없습니다.
 
 **검증 범위**

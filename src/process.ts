@@ -1,21 +1,42 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execFileSync } from "node:child_process";
 
 export interface ProcessInfo { pid: number; ppid: number; start: string | null; name: string; cwd?: string; state?: string }
 
-export function processInfo(pid: number, includeCwd = true): ProcessInfo | undefined {
+// detail: also look up cwd (Linux) or name and parent (elsewhere, through ps). Liveness checks pass false.
+export function processInfo(pid: number, detail = true): ProcessInfo | undefined {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
     const end = stat.lastIndexOf(")");
     const fields = stat.slice(end + 2).split(" ");
     let cwd: string | undefined;
-    if (includeCwd) try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch { /* Not always accessible. */ }
+    if (detail) try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch { /* Not always accessible. */ }
     return { pid, ppid: Number(fields[1]), start: fields[19], name: stat.slice(stat.indexOf("(") + 1, end), cwd, state: fields[0] };
   } catch {
     if (process.platform === "linux") return undefined;
-    try { process.kill(pid, 0); return { pid, ppid: pid === process.pid ? process.ppid : 0, start: null, name: "" }; }
-    catch { return undefined; }
+    try { process.kill(pid, 0); } catch { return undefined; }
+    // Without /proc the start time stays unknown, so liveness keeps its PID-only meaning.
+    const row = detail ? psTable()?.get(pid) : undefined;
+    return { pid, ppid: row?.ppid ?? (pid === process.pid ? process.ppid : 0), start: null, name: row?.name ?? "" };
   }
+}
+
+// One ps call for every process, for platforms without /proc (macOS, BSD).
+// A short cache folds the several lookups one startup makes into one call;
+// callers still check liveness separately.
+let psCache: { at: number; table: Map<number, { ppid: number; name: string }> } | undefined;
+function psTable(): Map<number, { ppid: number; name: string }> | undefined {
+  if (psCache && Date.now() - psCache.at < 2000) return psCache.table;
+  try {
+    const table = new Map<number, { ppid: number; name: string }>();
+    for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).split("\n")) {
+      const match = /^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/.exec(line);
+      if (match) table.set(Number(match[1]), { ppid: Number(match[2]), name: path.basename(match[3]!) });
+    }
+    psCache = { at: Date.now(), table };
+    return table;
+  } catch { return undefined; }
 }
 
 export interface ProcessStatus { pid: number | null; state?: string; alive: boolean; stopped: boolean }
@@ -44,16 +65,30 @@ export function describeProcess(status: ProcessStatus, prefix = ""): string {
   return `${prefix}pid=${status.pid ?? "unknown"}, ${prefix}state=${state}`;
 }
 
+// Off Linux the chain comes from ps. It only changes when an ancestor exits, so a cached
+// chain is reused for a while as long as every member is still alive (kill 0, no spawn).
+// EPERM still means the process exists (for example a root-owned sshd above the shell).
+function exists(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+const chainCache = new Map<number, { at: number; list: ProcessInfo[] }>();
 export function ancestors(pid = process.ppid): ProcessInfo[] {
+  const linux = process.platform === "linux";
+  const cached = linux ? undefined : chainCache.get(pid);
+  if (cached && Date.now() - cached.at < 30000 && cached.list.every(p => exists(p.pid))) return cached.list.map(p => ({ ...p }));
   const list: ProcessInfo[] = [];
   const seen = new Set<number>();
+  const start = pid;
+  const table = linux ? undefined : psTable();
   while (pid > 1 && list.length < 12 && !seen.has(pid)) {
     seen.add(pid);
-    const info = processInfo(pid);
+    const row = table?.get(pid);
+    const info = row ? { pid, ppid: row.ppid, start: null, name: row.name } : processInfo(pid);
     if (!info) break;
     list.push(info);
     pid = info.ppid;
   }
+  if (table) chainCache.set(start, { at: Date.now(), list: list.map(p => ({ ...p })) });
   return list;
 }
 

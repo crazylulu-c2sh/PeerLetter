@@ -28,7 +28,7 @@ async function host(t:test.TestContext,pin=false) {
   return {store,session,ready,command,notices};
 }
 
-test("same Claude process leaves sessions that never used PeerLetter and rejoins used ones without tool calls; monitor, names, pause and leases stay isolated",{timeout:30000,skip:process.platform !== "linux" && "Claude host detection reads /proc"},async t=>{
+test("same Claude process leaves sessions that never used PeerLetter and rejoins used ones without tool calls; monitor, names, pause and leases stay isolated",{timeout:30000},async t=>{
   const {store,session,ready,command,notices}=await host(t);
   const first=store.agent(ready.ready.name)!;assert.equal(store.usedSession("claude",session),true);
   const sender=store.register({name:"sender",kind:"pi",session_id:randomUUID()});
@@ -59,7 +59,7 @@ test("same Claude process leaves sessions that never used PeerLetter and rejoins
   assert.equal(who.session_id,session);assert.equal(who.name,first.name);assert.equal(who.registration.mode,"startup");
 });
 
-test("explicit Claude --session stays pinned across the host's transition",{timeout:15000,skip:process.platform !== "linux" && "Claude host detection reads /proc"},async t=>{
+test("explicit Claude --session stays pinned across the host's transition",{timeout:15000},async t=>{
   const {store,session,command}=await host(t,true);
   await command({transition:randomUUID()});await delay(900);
   assert.equal((await command({who:true})).who.session_id,session);
