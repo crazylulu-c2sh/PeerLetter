@@ -333,7 +333,7 @@ On Linux, an identified job-control-stopped MCP or host (`T` in `/proc`, with a 
 
 A successful takeover releases the old runtime’s file leases and Claude watch token. A Codex successor adopts the saved queue intent, including its external queue ID and input, so it can safely reconcile or withdraw the previous mailbox’s notification. User-edited queued input is preserved.
 
-Stop detection and takeover currently require Linux `/proc`; macOS and other platforms retain their existing liveness checks. Transient tracing stops (`t`, including debugger/syscall pauses) keep their ownership and reported presence. If the recorded process start time is missing, a matching PID alone never authorizes takeover.
+Stop detection and takeover currently require Linux `/proc`; macOS and other platforms retain their existing liveness checks. Finding the Claude host process, which lets hooks bind the host session and lets `watch` follow `/clear` and `/resume`, also currently reads `/proc`, so those session-transition tests are skipped elsewhere. Transient tracing stops (`t`, including debugger/syscall pauses) keep their ownership and reported presence. If the recorded process start time is missing, a matching PID alone never authorizes takeover.
 
 ## SQLite and maintenance
 
