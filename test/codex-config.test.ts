@@ -86,8 +86,10 @@ test("uninstall removes an unchanged block without its end marker, refuses a cha
   // setup update repairs it and reports that in the preview and the result.
   const plan = globalInstallation({ home, client: "installed" });
   assert.equal(plan.repairs.length, 1);
-  assert.match(planReport(plan, "installed"), /\nRepair\n {2}note {6}\S+config\.toml\s+was missing its "# END PeerLetter" line/);
-  assert.match(appliedReport(applyGlobal({ home, client: "installed" }, false, stub), true), /\nRepaired\n {2}note/);
+  // Reports wrap long paths at different places; compare with whitespace folded.
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  assert.match(flat(planReport(plan, "installed")), / Repair note \S+config\.toml was missing its "# END PeerLetter" line/);
+  assert.match(flat(appliedReport(applyGlobal({ home, client: "installed" }, false, stub), true)), / Repaired note \S+config\.toml was missing/);
   assert.equal(fs.readFileSync(config, "utf8"), installed + after);
 
   // Uninstall of a block that lost its end marker but kept its keys.
