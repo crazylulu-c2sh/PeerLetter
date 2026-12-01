@@ -44,6 +44,9 @@ export function hasHostSession(kind: string, session: string, source = "configur
 
 const mailSelect = `SELECT m.*, d.state, d.notified_at, d.delivered_at, d.acked_at
   FROM messages m JOIN deliveries d ON d.message_id = m.id`;
+// Gates whose closing hook can be lost are treated as open after this long.
+const EXPIRING_BLOCKS: Record<string, number> = { compact: 10 * 60 * 1000 };
+const gateSinceKey = (session: string, reason: string) => `gate_since:${session}:${reason}`;
 const priority = "CASE m.importance WHEN 'high' THEN 0 ELSE 1 END";
 
 export class Store {
@@ -430,6 +433,8 @@ export class Store {
         const previous=this.gate(actor.session_id),current=this.gate(session);
         this.run("INSERT INTO gates VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET pause_reason=excluded.pause_reason,blocks=excluded.blocks",
           session,current.pause_reason || previous.pause_reason,JSON.stringify([...new Set([...previous.blocked_reasons,...current.blocked_reasons])]));
+        for (const [reason,since] of Object.entries({...previous.blocked_since,...current.blocked_since}))
+          this.run("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",gateSinceKey(session,reason),String(since));
         this.run("UPDATE leases SET owner_session=? WHERE owner=? AND owner_session=?",session,actor.name,actor.session_id);
       }
     });
@@ -481,11 +486,21 @@ export class Store {
     return { online:!!status?.alive && !status.stopped, sink:owner?.sink ?? null, started_at:owner?.started_at ?? null };
   }
 
-  gate(session: string): { pause_reason: string | null; blocked_reasons: string[]; state: string } {
+  gate(session: string): { pause_reason: string | null; blocked_reasons: string[]; blocked_since: Record<string, number>; state: string } {
     const row = this.get<{ pause_reason: string | null; blocks: string }>("SELECT * FROM gates WHERE session_id=?", session);
-    const blocked_reasons: string[] = row ? JSON.parse(row.blocks) : [];
+    const stored: string[] = row ? JSON.parse(row.blocks) : [];
+    const blocked_since: Record<string, number> = {};
+    const prefix = gateSinceKey(session,"");
+    for (const { key, value } of this.all<{ key: string; value: string }>("SELECT key,value FROM metadata WHERE substr(key,1,?)=?", prefix.length, prefix)) {
+      const reason = key.slice(prefix.length);
+      if (stored.includes(reason)) blocked_since[reason] = Number(value);
+    }
+    // A compaction gate whose closing event never arrived must not stop wake forever (#34).
+    const now = Date.now();
+    const blocked_reasons = stored.filter(reason => !(reason in EXPIRING_BLOCKS && blocked_since[reason] !== undefined && now - blocked_since[reason] >= EXPIRING_BLOCKS[reason]!));
+    for (const reason of Object.keys(blocked_since)) if (!blocked_reasons.includes(reason)) delete blocked_since[reason];
     const pause_reason = row?.pause_reason || null;
-    return { pause_reason, blocked_reasons, state: pause_reason ? "paused" : blocked_reasons.length ? "blocked" : "ready" };
+    return { pause_reason, blocked_reasons, blocked_since, state: pause_reason ? "paused" : blocked_reasons.length ? "blocked" : "ready" };
   }
 
   pause(session: string, reason: string | null): void {
@@ -497,6 +512,9 @@ export class Store {
       const reasons = new Set(this.gate(session).blocked_reasons);
       if (active) reasons.add(reason); else reasons.delete(reason);
       this.run("INSERT INTO gates(session_id,blocks) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET blocks=excluded.blocks", session, JSON.stringify([...reasons]));
+      // Start times live in metadata so older checkouts sharing this version-2 database keep working.
+      if (active) this.run("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", gateSinceKey(session,reason), String(Date.now()));
+      else this.run("DELETE FROM metadata WHERE key=?", gateSinceKey(session,reason));
     });
   }
 
