@@ -15,6 +15,7 @@ export default function peerletter(pi: ExtensionAPI, options: {node?:string} = {
   let session = "";
   let timer: ReturnType<typeof setInterval> | undefined;
   let busy = false;
+  let running = false;
   let dialogs = 0;
   let compact = false;
   let closed = true;
@@ -66,8 +67,15 @@ export default function peerletter(pi: ExtensionAPI, options: {node?:string} = {
       const baseline = process.env.PEERLETTER_WAKE_BACKLOG === "1" ? 0 : current.noticeBaseline(actor);
       const messages = current.pendingNotices(actor,"pi-extension",baseline);
       if (!messages.length) return;
+      // A notice sent while a run is active lands in the agent's steering queue.
+      // A steer that survives until the run ends is re-run by Agent.continue() on
+      // the next resume/continue, so the same notice appears again ("re-delivery")
+      // even though the mail was already processed. Never enqueue notices: when the
+      // agent is busy, defer until it settles; the 750ms poll and the agent_settled
+      // hook below then send the notice to an idle agent as a clean new turn.
+      if (running || !context.isIdle()) return;
       pi.sendMessage({ customType: "peerletter-notice", content: noticeText(messages), display: true },
-        { triggerTurn: true, deliverAs: "steer" });
+        { triggerTurn: true });
       current.markNotified(actor,"pi-extension",messages.map(m=>m.id));
       current.setWake(actor,"pi-extension");
     } catch (error) {
@@ -79,6 +87,7 @@ export default function peerletter(pi: ExtensionAPI, options: {node?:string} = {
   }
   function close() {
     closed = true;
+    running = false;
     if (timer) clearInterval(timer);
     timer = undefined;
     try {
@@ -109,12 +118,14 @@ export default function peerletter(pi: ExtensionAPI, options: {node?:string} = {
       ctx.ui.notify(duplicate,"warning");
       return;
     }
-    context = ctx; closed = false; dialogs = 0; compact = false; session = id;
+    context = ctx; closed = false; dialogs = 0; compact = false; running = false; session = id;
     workspace = locateProject(ctx.cwd);
     attach();
     timer = setInterval(poll,750); timer.unref();
   });
   pi.on("session_shutdown",close);
+  pi.on("agent_start",() => { running = true; });
+  pi.on("agent_settled",() => { running = false; poll(); });
   pi.on("input",event => { if (event.source !== "extension") pause(null); });
   pi.on("agent_before_settle",event => {
     if (event.outcome === "aborted") pause("user_abort");
