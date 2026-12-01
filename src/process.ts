@@ -23,7 +23,7 @@ export function processInfo(pid: number, detail = true): ProcessInfo | undefined
 }
 
 // One ps call for every process, for platforms without /proc (macOS, BSD).
-// A short cache folds the several lookups one startup or poll makes into one call;
+// A short cache folds the several lookups one startup makes into one call;
 // callers still check liveness separately.
 let psCache: { at: number; table: Map<number, { ppid: number; name: string }> } | undefined;
 function psTable(): Map<number, { ppid: number; name: string }> | undefined {
@@ -65,10 +65,21 @@ export function describeProcess(status: ProcessStatus, prefix = ""): string {
   return `${prefix}pid=${status.pid ?? "unknown"}, ${prefix}state=${state}`;
 }
 
+// Off Linux the chain comes from ps. It only changes when an ancestor exits, so a cached
+// chain is reused for a while as long as every member is still alive (kill 0, no spawn).
+// EPERM still means the process exists (for example a root-owned sshd above the shell).
+function exists(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+const chainCache = new Map<number, { at: number; list: ProcessInfo[] }>();
 export function ancestors(pid = process.ppid): ProcessInfo[] {
+  const linux = process.platform === "linux";
+  const cached = linux ? undefined : chainCache.get(pid);
+  if (cached && Date.now() - cached.at < 30000 && cached.list.every(p => exists(p.pid))) return cached.list.map(p => ({ ...p }));
   const list: ProcessInfo[] = [];
   const seen = new Set<number>();
-  const table = process.platform === "linux" ? undefined : psTable();
+  const start = pid;
+  const table = linux ? undefined : psTable();
   while (pid > 1 && list.length < 12 && !seen.has(pid)) {
     seen.add(pid);
     const row = table?.get(pid);
@@ -77,6 +88,7 @@ export function ancestors(pid = process.ppid): ProcessInfo[] {
     list.push(info);
     pid = info.ppid;
   }
+  if (table) chainCache.set(start, { at: Date.now(), list: list.map(p => ({ ...p })) });
   return list;
 }
 
