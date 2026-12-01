@@ -183,11 +183,33 @@ test("Claude foreground hooks defer to each automatic adapter and report gate ev
   hook("PostToolUseFailure",{tool_use_id:"b",is_interrupt:true});assert.equal(store.gate(session).pause_reason,"user_abort");
   hook("UserPromptSubmit");assert.equal(store.gate(session).state,"ready");
   hook("PreCompact");assert.equal(store.gate(session).state,"blocked");hook("PostCompact");assert.equal(store.gate(session).state,"ready");
+  // A lost PostCompact must not keep the gate after the host is clearly past compaction (#34).
+  hook("PreCompact");assert.equal(typeof store.gate(session).blocked_since.compact,"number");
+  hook("UserPromptSubmit");assert.equal(store.gate(session).state,"ready");assert.deepEqual(store.gate(session).blocked_since,{});
+  hook("PreCompact");hook("Stop",{stop_hook_active:true});assert.equal(store.gate(session).state,"ready");
+  hook("PreCompact");hook("Stop");assert.equal(store.gate(session).state,"ready");
   hook("Elicitation");assert.equal(store.gate(session).state,"blocked");hook("ElicitationResult");assert.equal(store.gate(session).state,"ready");
   hook("Elicitation",{elicitation_id:"a"});hook("Elicitation",{elicitation_id:"b"});
   hook("ElicitationResult",{elicitation_id:"a"});assert.equal(store.gate(session).state,"blocked");
   hook("ElicitationResult",{elicitation_id:"b"});assert.equal(store.gate(session).state,"ready");
   hook("SessionEnd");assert.ok(store.gate(session).blocked_reasons.includes("session_end"));hook("SessionStart");assert.equal(store.gate(session).state,"ready");
+});
+
+test("a stale compaction gate expires so wake resumes without its closing hook",{timeout:10000},async t=>{
+  const {project,state,store,session}=fixture(t);
+  const actor=store.register({name:"claude-test",kind:"claude",session_id:session,wake:"claude-monitor"});
+  const sender=store.register({name:"sender",kind:"codex",session_id:randomUUID()});
+  store.block(session,"compact",true);store.block(session,"ui",true);
+  assert.deepEqual(store.gate(session).blocked_reasons,["compact","ui"]);
+  store.run("UPDATE metadata SET value=? WHERE key=?",String(Date.now()-11*60*1000),`gate_since:${session}:compact`);
+  const gate=store.gate(session);
+  assert.deepEqual(gate.blocked_reasons,["ui"]);assert.deepEqual(Object.keys(gate.blocked_since),["ui"]);
+  assert.deepEqual(store.publicAgent(actor).delivery_gate.blocked_reasons,["ui"]);
+  store.block(session,"ui",false);assert.equal(store.gate(session).state,"ready");
+  store.send(sender,{to:actor.name,text:"AFTER-COMPACT",idempotency_key:"stale-compact"});
+  const lines:string[]=[];
+  assert.equal(await watchMail({project,state,session,once:true,timeoutMs:2000,pollMs:10,diagnostic:()=>{},emit:async line=>{lines.push(line);}}),true);
+  assert.equal(lines.length,1);
 });
 
 test("asyncRewake exits 2 only for real mail; malformed input and timeout do not notify or ACK",{timeout:10000},async t=>{

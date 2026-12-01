@@ -356,11 +356,13 @@ node ~/dev/PeerLetter/scripts/install.ts --project /path/to/project \
 | PermissionRequest | 해당 도구 호출의 게이트를 엶 |
 | PostToolUse / PostToolUseFailure | 그 호출의 게이트를 닫음 |
 | Elicitation / ElicitationResult | 해당 게이트를 보고 |
-| PreCompact / PostCompact | 해당 게이트를 보고 |
+| PreCompact / PostCompact | 해당 게이트를 보고. PostCompact가 오지 않아도 UserPromptSubmit·Stop에서 닫히고, 열린 지 10분이 지나면 만료됨 |
 | SessionEnd | 감시를 멈춤 |
 | StopFailure | 제공자 오류 뒤 정지 |
 | UserPromptSubmit (명시적 입력) | 수동 정지를 풂 |
 | PostToolUseFailure `is_interrupt:true` | 정지 (값이 있을 때) |
+
+`delivery_gate.blocked_since`는 열려 있는 게이트마다 시작 시각을 epoch 밀리초로 알려 줍니다.
 
 **Claude가 모든 취소와 UI를 훅으로 알려 주지는 않습니다.**
 - 모든 Escape·취소나 모든 UI 대화상자에 대한 믿을 만한 훅이 없습니다. 실행 중인 도구를 취소해도 PostToolUseFailure가 실행되지 않을 수 있습니다.

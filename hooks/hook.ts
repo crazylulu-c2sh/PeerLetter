@@ -39,7 +39,8 @@ try {
   } else if (event === "UserPromptSubmit") {
     // An explicit new user prompt resumes a manually paused session.
     store.pause(session,null);
-    if (kind === "claude") { clearUi(true); clearElicitation(); }
+    // The host only accepts a prompt after compaction ends, so a lost PostCompact must not keep the gate (#34).
+    if (kind === "claude") { clearUi(true); clearElicitation(); store.block(session,"compact",false); }
   } else if (event === "Interrupt") {
     store.pause(session,"user_abort");
   } else if (event === "StopFailure") {
@@ -58,9 +59,10 @@ try {
   } else if (kind === "claude" && event === "PostToolUseFailure") {
     clearUi();
     if (input.is_interrupt === true) store.pause(session,"user_abort");
-  } else if (event === "Stop" && !input.stop_hook_active) {
-    if (kind === "claude") clearUi(true);
-    const actor = store.agentForSession(session,kind);
+  } else if (event === "Stop") {
+    // A finished turn proves compaction ended; clear before pendingNotices, which needs a ready gate (#34).
+    if (kind === "claude") { clearUi(true); store.block(session,"compact",false); }
+    const actor = input.stop_hook_active ? undefined : store.agentForSession(session,kind);
     if (actor && foreground(actor)) {
       const messages = store.pendingNotices(actor,`${kind}-stop`,store.noticeBaseline(actor));
       if (messages.length) {
